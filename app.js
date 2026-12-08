@@ -12,6 +12,11 @@ function save(key, value) {
   memory[key] = value;
   try { localStorage.setItem('ffh-' + key, JSON.stringify(value)); } catch {}
 }
+const hosted = Boolean(document.querySelector('meta[name="ffh-backend"]'));
+const hostedUrl = 'https://far-from-home-campus-guide.bloomyflounder64.chatgpt.site';
+let remoteState = null;
+let activityError = false;
+let pending = false;
 let lang = get('language','en');
 let category = 0;
 let query = '';
@@ -72,8 +77,47 @@ function phrasePage() {
     <div class="filters">${categories.map(([en,fr],i) => `<button type="button" class="filter" aria-pressed="${!query && i===category}" data-action="category-${i}">${t(en,fr)}</button>`).join('')}</div>
     <div id="phrase-results" class="list" aria-live="polite">${phraseResults()}</div>`;
 }
+function storageInfo(page) {
+  if (!hosted) return '<p class="micro"><a href="'+hostedUrl+'#'+page+'">'+t('Open the database-backed version','Ouvrir la version avec base de données')+'</a></p>';
+  if (remoteState) return '';
+  return activityError ? '<p>'+t('Saved activity could not load.','Les données enregistrées sont indisponibles.')+'</p>'+button(t('Try again','Réessayer'),'retry','ghost') : '<p role="status">'+t('Loading saved activity…','Chargement des données…')+'</p>';
+}
+const activity = (key, fallback) => hosted ? remoteState?.[key] ?? fallback : get(key,fallback);
+async function requestActivity(path, data) {
+  const options = data === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)};
+  const response = await fetch('/api/'+path, {...options, cache:'no-store', redirect:'error'});
+  if (!response.ok) throw Error('Activity request failed');
+  return response.json();
+}
+async function loadActivity() {
+  if (!hosted || pending) return;
+  pending = true;
+  activityError = false;
+  try { remoteState = await requestActivity('state'); }
+  catch { activityError = true; }
+  finally { pending = false; }
+  if (['#buddy','#week'].includes(location.hash)) render();
+}
+async function changeActivity(path, data, applyLocal, onSuccess, control) {
+  if (pending) return;
+  pending = true;
+  if (control) control.disabled = true;
+  const error = document.querySelector('#activity-error');
+  if (error) error.textContent = '';
+  try {
+    if (hosted) remoteState = await requestActivity(path, data);
+    else applyLocal();
+    onSuccess();
+  } catch {
+    const error = document.querySelector('#activity-error');
+    if (error) error.textContent = t('Could not save. Please try again.','Enregistrement impossible. Réessayez.');
+  } finally {
+    pending = false;
+    if (control) control.disabled = false;
+  }
+}
 function buddyPage() {
-  const buddy = get('buddy',null);
+  const buddy = activity('buddy',null);
   const stages = [t('Requested','Demande reçue'),t('Matched','Binôme trouvé'),t('Meet-up 1 of 3','Rencontre 1 sur 3')];
   const form = `<form id="buddy-form" class="panel">
     <h2>${buddy ? t('Edit preferences','Modifier vos préférences') : t('Request a buddy','Demander un binôme')}</h2>
@@ -86,7 +130,7 @@ function buddyPage() {
     <div class="actions">${buddy.stage<2?button(buddy.stage===0?t('Simulate a match','Simuler un binôme'):t('Preview first meet-up','Voir la première rencontre'),'advance'):''}
     ${button(t('Change preferences','Modifier les préférences'),'edit','ghost')}${button(t('Stop buddy','Arrêter'),'stop','ghost')}</div></section>`;
   return title(label(pages[1]),t('Get to know a student through up to three informal meet-ups. You can change or stop at any time.','Faites connaissance lors de trois rencontres informelles au maximum. Vous pouvez modifier ou arrêter à tout moment.'))
-    + `<div class="columns">${!buddy||editing?form:progress}<aside class="panel"><h2>${t('How it works','Comment ça marche')}</h2><p>${t('Choose a language and any shared interests. A buddy can help you get oriented and meet other students.','Choisissez une langue et des intérêts communs. Votre binôme peut vous aider à vous orienter et à rencontrer d’autres étudiants.')}</p><p class="micro">${t('Demo only. No student is contacted.','Démonstration. Aucun étudiant n’est contacté.')}</p></aside></div>`;
+    + `<div class="columns">${hosted&&!remoteState?storageInfo('buddy'):!buddy||editing?form:progress}<aside class="panel"><h2>${t('How it works','Comment ça marche')}</h2><p>${t('Choose a language and any shared interests. A buddy can help you get oriented and meet other students.','Choisissez une langue et des intérêts communs. Votre binôme peut vous aider à vous orienter et à rencontrer d’autres étudiants.')}</p><p class="micro">${hosted?t('Requests are saved to your account. Matching and meet-ups are previews.','Les demandes sont enregistrées dans votre compte. Les rencontres sont simulées.'):t('Demo only. No student is contacted.','Démonstration. Aucun étudiant n’est contacté.')}</p>${hosted?'':storageInfo('buddy')}</aside></div>`;
 }
 function helpPage() {
   return title(label(pages[2]),t('Start with what happened to find where to ask for help.','Partez de votre problème pour trouver à qui demander de l’aide.')) + `
@@ -95,13 +139,13 @@ function helpPage() {
     <p class="micro"><a href="https://www.mha.gov.in/emergency-response-support-system-erss" target="_blank" rel="noopener">${t('Official information about 112','Informations officielles sur le 112')}</a></p>`;
 }
 function weekPage() {
-  const joined = get('joined',false);
+  const joined = activity('joined',false);
   return title(label(pages[3]),t('Meet other students over a meal. Come on your own or bring a friend.','Rencontrez d’autres étudiants autour d’un repas. Venez seul ou avec un ami.')) + `
     <section class="panel event"><p class="micro">${t('Sample event','Événement fictif')}</p><h2>Home Table</h2>
     <p><strong>${t('Friday, 7 pm · Hostel common room','Vendredi, 19 h · Salle commune de la résidence')}</strong></p>
     <p>${t('On the menu: Sri Lankan kottu. Indian and international students are welcome.','Au menu : kottu sri-lankais. Les étudiants indiens et internationaux sont les bienvenus.')}</p>
     <div class="tags"><span class="tag">${t('Free','Gratuit')}</span><span class="tag">${t('Vegetarian option','Option végétarienne')}</span></div>
-    ${joined?`<div class="confirm"><strong>${t('Demo RSVP saved','Inscription fictive enregistrée')}</strong><p>${t('Friday, 7 pm · Hostel common room. Look for the Home Table when you arrive.','Vendredi, 19 h · Salle commune de la résidence. Cherchez la Home Table en arrivant.')}</p></div>${button(t('Cancel RSVP','Annuler ma réponse'),'leave','ghost')}`:button(t('I’ll come','Je viendrai'),'join')}</section>`;
+    ${hosted&&!remoteState?storageInfo('week'):joined?`<div class="confirm"><strong>${t('Demo RSVP saved','Inscription fictive enregistrée')}</strong><p>${t('Friday, 7 pm · Hostel common room. Look for the Home Table when you arrive.','Vendredi, 19 h · Salle commune de la résidence. Cherchez la Home Table en arrivant.')}</p></div>${button(t('Cancel RSVP','Annuler ma réponse'),'leave','ghost')}`:button(t('I’ll come','Je viendrai'),'join')}${hosted?'':storageInfo('week')}</section>`;
 }
 function about() {
   return title(t('About this prototype','À propos du prototype'),t('An INT335 Design Thinking project by Team 12 for international students at Lovely Professional University.','Un projet INT335 de l’équipe 12 destiné aux étudiants internationaux de Lovely Professional University.'))+`
@@ -110,7 +154,7 @@ function about() {
     <li>${t('3 of 4 found it hard to make friends at first.','3 sur 4 ont eu du mal à se faire des amis au début.')}</li>
     <li>${t('3 of 4 missed family, friends, or food from home.','3 sur 4 regrettaient leur famille, leurs amis ou les plats de chez eux.')}</li></ul>
     <p>${t('The simulated usability retest reported 9 of 10 successes, up from 6 of 10 in the first round.','Le test simulé a compté 9 réussites sur 10, contre 6 sur 10 au premier essai.')}</p></section>
-    <section class="panel"><h2>${t('Using this demo','Utiliser cette démo')}</h2><p>${t('Buddy and event activity stays in this browser. The example phrases still need native-speaker review.','Les demandes et les inscriptions restent dans ce navigateur. Les phrases doivent encore être relues par des locuteurs natifs.')}</p></section></div>`;
+    <section class="panel"><h2>${t('Using this demo','Utiliser cette démo')}</h2><p>${hosted?t('Buddy requests and sample RSVPs are saved to your account.','Les demandes et inscriptions fictives sont enregistrées dans votre compte.'):t('Buddy and event activity stays in this browser. The example phrases still need native-speaker review.','Les demandes et les inscriptions restent dans ce navigateur. Les phrases doivent encore être relues par des locuteurs natifs.')}</p></section></div>`;
 }
 const views = {home,phrases:phrasePage,buddy:buddyPage,help:helpPage,week:weekPage,about};
 function render(focus = false) {
@@ -122,7 +166,7 @@ function render(focus = false) {
   nav.setAttribute('aria-label', t('Main navigation','Navigation principale'));
   for (const id of ['en','fr']) document.getElementById(id).setAttribute('aria-pressed',String(lang===id));
   nav.innerHTML = [['home','Home','Accueil'],...pages].map(item=>`<a href="#${item[0]}" ${page===item[0]?'aria-current="page"':''}>${label(item)}</a>`).join('');
-  main.innerHTML = views[page]();
+  main.innerHTML = views[page]() + (['buddy','week'].includes(page)?'<p id="activity-error" role="alert" class="micro"></p>':'');
   const search = main.querySelector('#phrase-search');
   if (search) search.value = query;
   if (focus) {
@@ -141,11 +185,13 @@ function showModal(title, content, large = false) {
   dialog.innerHTML = `<div class="modal-card"><div class="modal-top">${button(t('Close','Fermer'),'close','ghost')}</div><h2 id="dialog-title">${title}</h2>${content}</div>`;
   dialog.showModal();
 }
+document.querySelector('.skip').addEventListener('click',event=>{ event.preventDefault(); main.focus(); });
 window.addEventListener('hashchange',() => {
   if (location.hash === '#main') return;
   editing = false;
   if (dialog.open) dialog.close();
   render(true);
+  if (!remoteState && ['#buddy','#week'].includes(location.hash)) void loadActivity();
 });
 document.querySelectorAll('.languages button').forEach(control=>control.addEventListener('click',()=>{
   lang = control.id;
@@ -162,10 +208,12 @@ main.addEventListener('submit',event=>{
   if(event.target.id !== 'buddy-form') return;
   event.preventDefault();
   const data = new FormData(event.target);
-  const old = get('buddy',null);
-  save('buddy',{language:data.get('language'),interests:data.getAll('interest'),stage:old?.stage??0});
-  editing = false;
-  update('edit',old?t('Preferences saved.','Préférences enregistrées.'):t('Demo buddy request saved.','Demande fictive enregistrée.'));
+  const old = activity('buddy',null);
+  const preferences = {language:data.get('language'),interests:data.getAll('interest')};
+  void changeActivity('buddy',preferences,()=>save('buddy',{...preferences,stage:old?.stage??0}),()=>{
+    editing = false;
+    update('edit',old?t('Preferences saved.','Préférences enregistrées.'):t('Buddy request saved.','Demande enregistrée.'));
+  },event.submitter);
 });
 document.addEventListener('click',event=>{
   const control = event.target.closest('[data-action]');
@@ -191,15 +239,24 @@ document.addEventListener('click',event=>{
     case 'stop':
       showModal(t('Stop your buddy request?','Arrêter votre demande ?'),`<p>${t('You can start again whenever you like.','Vous pourrez recommencer quand vous le souhaitez.')}</p>${button(t('Stop buddy','Arrêter'),'confirm-stop','danger')}`);
       break;
-    case 'confirm-stop': dialog.close(); save('buddy',null); update('',t('Buddy request stopped.','Demande arrêtée.')); break;
+    case 'retry': void loadActivity(); break;
+    case 'confirm-stop':
+      dialog.close();
+      void changeActivity('buddy/cancel',{},()=>save('buddy',null),()=>update('',t('Buddy request stopped.','Demande arrêtée.')),control);
+      break;
     case 'advance': {
-      const buddy = get('buddy',null);
-      save('buddy',{...buddy,stage:Math.min(2,buddy.stage+1)});
-      update('advance',t('Demo buddy status updated.','État du binôme fictif mis à jour.'));
+      const buddy = activity('buddy',null);
+      if (!buddy) break;
+      void changeActivity('buddy/preview',{stage:buddy.stage},()=>save('buddy',{...buddy,stage:Math.min(2,buddy.stage+1)}),()=>update('advance',t('Preview status updated.','État de la simulation mis à jour.')),control);
       break;
     }
-    case 'join': save('joined',true); update('leave',t('Demo RSVP saved.','Inscription fictive enregistrée.')); break;
-    case 'leave': save('joined',false); update('join',t('Demo RSVP cancelled.','Inscription fictive annulée.')); break;
+    case 'join':
+    case 'leave': {
+      const joined = action === 'join';
+      void changeActivity('rsvp',{joined},()=>save('joined',joined),()=>update(joined?'leave':'join',joined?t('Demo RSVP saved.','Inscription fictive enregistrée.'):t('Demo RSVP cancelled.','Inscription fictive annulée.')),control);
+      break;
+    }
   }
 });
 render();
+if (['#buddy','#week'].includes(location.hash)) void loadActivity();
